@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>USB Force Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg-ok: #0f9d58;
+      --bg-warning: #d93025;
+      --card: rgba(255, 255, 255, 0.92);
+      --text: #17212b;
+      --muted: #5f6b7a;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text);
+      background: var(--bg-ok);
+      transition: background 250ms ease;
+      display: flex;
+      justify-content: center;
+      padding: 32px 16px;
+    }
+
+    body.overload { background: var(--bg-warning); }
+
+    .app {
+      width: min(1100px, 100%);
+      display: grid;
+      gap: 20px;
+    }
+
+    .hero, .panel {
+      background: var(--card);
+      border-radius: 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18);
+      padding: 24px;
+      backdrop-filter: blur(10px);
+    }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 20px;
+      align-items: center;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(2rem, 5vw, 4rem);
+      line-height: 1;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      margin: 0;
+      font-size: 1rem;
+    }
+
+    .reading {
+      text-align: right;
+      min-width: 240px;
+    }
+
+    .value {
+      font-size: clamp(2.5rem, 7vw, 5rem);
+      font-weight: 800;
+      line-height: 1;
+    }
+
+    .unit {
+      font-size: 1.25rem;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(140px, 1fr));
+      gap: 14px;
+      align-items: end;
+    }
+
+    label {
+      display: grid;
+      gap: 6px;
+      font-weight: 650;
+      font-size: 0.9rem;
+    }
+
+    select, input, button {
+      width: 100%;
+      border: 1px solid #d0d7de;
+      border-radius: 14px;
+      padding: 12px 14px;
+      font: inherit;
+      background: #fff;
+    }
+
+    button {
+      border: none;
+      cursor: pointer;
+      font-weight: 750;
+      background: #17212b;
+      color: #fff;
+      transition: transform 120ms ease, opacity 120ms ease;
+    }
+
+    button:hover { transform: translateY(-1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+    .secondary { background: #eef2f7; color: var(--text); }
+
+    .status-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+
+    .stat {
+      background: #f6f8fa;
+      border-radius: 18px;
+      padding: 16px;
+    }
+
+    .stat span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.85rem;
+      margin-bottom: 4px;
+    }
+
+    .stat strong { font-size: 1.25rem; }
+
+    .chart-wrap {
+      height: 380px;
+    }
+
+    .warning-banner {
+      display: none;
+      border-radius: 18px;
+      padding: 16px;
+      background: #fff3f1;
+      color: #a50e0e;
+      font-weight: 800;
+      text-align: center;
+    }
+
+    body.overload .warning-banner { display: block; }
+
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; }
+      .reading { text-align: left; }
+      .controls, .status-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="hero">
+      <div>
+        <h1>USB Force Monitor</h1>
+        <p class="subtitle">Reads force/weight data from a USB serial device using the Web Serial API.</p>
+      </div>
+      <div class="reading" aria-live="polite">
+        <div class="value" id="currentValue">0.0</div>
+        <div class="unit" id="currentUnit">grams</div>
+      </div>
+    </section>
+
+    <div class="warning-banner" id="warningBanner">OVERLOAD WARNING: threshold exceeded</div>
+
+    <section class="panel controls">
+      <label>
+        USB Port
+        <select id="portSelect">
+          <option value="">No port selected</option>
+        </select>
+      </label>
+
+      <label>
+        Baud Rate
+        <select id="baudRate">
+          <option>9600</option>
+          <option>19200</option>
+          <option>38400</option>
+          <option selected>57600</option>
+          <option>115200</option>
+        </select>
+      </label>
+
+      <label>
+        Unit
+        <select id="unitToggle">
+          <option value="g" selected>Grams</option>
+          <option value="oz">Ounces</option>
+        </select>
+      </label>
+
+      <label>
+        Overload Threshold, grams
+        <input id="thresholdInput" type="number" min="0" step="1" value="5000" />
+      </label>
+
+      <button id="connectBtn">Connect</button>
+      <button id="refreshBtn" class="secondary">Refresh Ports</button>
+      <button id="disconnectBtn" class="secondary" disabled>Disconnect</button>
+      <button id="exportBtn" class="secondary">Export Last 60s CSV</button>
+      <button id="testDingBtn" class="secondary">Test Ding</button>
+    </section>
+
+    <section class="panel status-row">
+      <div class="stat"><span>Status</span><strong id="statusText">Disconnected</strong></div>
+      <div class="stat"><span>Stability</span><strong id="stableText">Waiting</strong></div>
+      <div class="stat"><span>Samples in last 60s</span><strong id="sampleCount">0</strong></div>
+    </section>
+
+    <section class="panel chart-wrap">
+      <canvas id="forceChart"></canvas>
+    </section>
+  </main>
+
+  <script>
+    const GRAMS_PER_OUNCE = 28.349523125;
+    const MAX_VISIBLE_SECONDS = 60;
+    const STABLE_WINDOW_MS = 1200;
+    const STABLE_DELTA_GRAMS = 2.0;
+    const DING_COOLDOWN_MS = 3000;
+
+    const elements = {
+      portSelect: document.getElementById('portSelect'),
+      baudRate: document.getElementById('baudRate'),
+      unitToggle: document.getElementById('unitToggle'),
+      thresholdInput: document.getElementById('thresholdInput'),
+      connectBtn: document.getElementById('connectBtn'),
+      refreshBtn: document.getElementById('refreshBtn'),
+      disconnectBtn: document.getElementById('disconnectBtn'),
+      exportBtn: document.getElementById('exportBtn'),
+      testDingBtn: document.getElementById('testDingBtn'),
+      currentValue: document.getElementById('currentValue'),
+      currentUnit: document.getElementById('currentUnit'),
+      statusText: document.getElementById('statusText'),
+      stableText: document.getElementById('stableText'),
+      sampleCount: document.getElementById('sampleCount')
+    };
+
+    let availablePorts = [];
+    let selectedPort = null;
+    let reader = null;
+    let keepReading = false;
+    let dataLog = []; // { timestamp, grams }
+    let lastDingAt = 0;
+    let wasStable = false;
+    let audioContext = null;
+
+    const chart = new Chart(document.getElementById('forceChart'), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Force',
+          data: [],
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          x: { title: { display: true, text: 'Time' } },
+          y: { beginAtZero: true, title: { display: true, text: 'grams' } }
+        },
+        plugins: {
+          legend: { display: true }
+        }
+      }
+    });
+
+    function ensureWebSerialSupport() {
+      if (!('serial' in navigator)) {
+        elements.statusText.textContent = 'Web Serial unsupported';
+        elements.connectBtn.disabled = true;
+        elements.refreshBtn.disabled = true;
+        alert('Web Serial is not supported in this browser. Use Chrome, Edge, or another Chromium-based browser over HTTPS or localhost.');
+        return false;
+      }
+      return true;
+    }
+
+    async function refreshPorts() {
+      if (!ensureWebSerialSupport()) return;
+      availablePorts = await navigator.serial.getPorts();
+      elements.portSelect.innerHTML = '';
+
+      if (availablePorts.length === 0) {
+        const option = new Option('No authorized ports yet', '');
+        elements.portSelect.add(option);
+        return;
+      }
+
+      availablePorts.forEach((port, index) => {
+        const info = port.getInfo();
+        const label = `Port ${index + 1}` +
+          (info.usbVendorId ? ` - VID ${info.usbVendorId}` : '') +
+          (info.usbProductId ? ` / PID ${info.usbProductId}` : '');
+        elements.portSelect.add(new Option(label, String(index)));
+      });
+    }
+
+    async function requestAndSelectPort() {
+      selectedPort = await navigator.serial.requestPort();
+      await refreshPorts();
+      const existingIndex = availablePorts.indexOf(selectedPort);
+      if (existingIndex >= 0) elements.portSelect.value = String(existingIndex);
+    }
+
+    function getSelectedPortFromDropdown() {
+      const index = Number(elements.portSelect.value);
+      return Number.isInteger(index) && availablePorts[index] ? availablePorts[index] : null;
+    }
+
+    async function connect() {
+      if (!ensureWebSerialSupport()) return;
+
+      selectedPort = getSelectedPortFromDropdown();
+      if (!selectedPort) {
+        await requestAndSelectPort();
+      }
+      if (!selectedPort) return;
+
+      await selectedPort.open({ baudRate: Number(elements.baudRate.value) });
+      keepReading = true;
+      elements.statusText.textContent = 'Connected';
+      elements.connectBtn.disabled = true;
+      elements.disconnectBtn.disabled = false;
+
+      readSerialLoop(selectedPort).catch(error => {
+        console.error(error);
+        elements.statusText.textContent = 'Read error';
+      });
+    }
+
+    async function disconnect() {
+      keepReading = false;
+      try {
+        if (reader) {
+          await reader.cancel();
+          reader.releaseLock();
+        }
+        if (selectedPort && selectedPort.readable) {
+          await selectedPort.close();
+        }
+      } catch (error) {
+        console.warn('Disconnect issue:', error);
+      } finally {
+        reader = null;
+        selectedPort = null;
+        elements.statusText.textContent = 'Disconnected';
+        elements.connectBtn.disabled = false;
+        elements.disconnectBtn.disabled = true;
+      }
+    }
+
+    async function readSerialLoop(port) {
+      const textDecoder = new TextDecoderStream();
+      const readableStreamClosed = port.readable.pipeTo(textDecoder.writable);
+      reader = textDecoder.readable.getReader();
+      let buffer = '';
+
+      while (keepReading) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const grams = parseForceReading(line);
+          if (Number.isFinite(grams)) addSample(grams);
+        }
+      }
+
+      try { await readableStreamClosed; } catch (_) {}
+    }
+
+    function parseForceReading(line) {
+      // Accepts simple formats such as:
+      // 123.45
+      // weight: 123.45
+      // force_g=123.45
+      const match = String(line).match(/-?\d+(\.\d+)?/);
+      return match ? Number(match[0]) : NaN;
+    }
+
+    function addSample(grams) {
+      const now = Date.now();
+      dataLog.push({ timestamp: now, grams });
+      pruneOldData(now);
+      updateReading(grams);
+      updateOverloadState(grams);
+      updateStability(now);
+      updateChart();
+    }
+
+    function pruneOldData(now = Date.now()) {
+      dataLog = dataLog.filter(sample => now - sample.timestamp <= MAX_VISIBLE_SECONDS * 1000);
+      elements.sampleCount.textContent = String(dataLog.length);
+    }
+
+    function convertFromGrams(grams) {
+      return elements.unitToggle.value === 'oz' ? grams / GRAMS_PER_OUNCE : grams;
+    }
+
+    function currentUnitLabel() {
+      return elements.unitToggle.value === 'oz' ? 'ounces' : 'grams';
+    }
+
+    function updateReading(grams) {
+      const converted = convertFromGrams(grams);
+      elements.currentValue.textContent = converted.toFixed(elements.unitToggle.value === 'oz' ? 2 : 1);
+      elements.currentUnit.textContent = currentUnitLabel();
+    }
+
+    function updateOverloadState(grams) {
+      const threshold = Number(elements.thresholdInput.value);
+      document.body.classList.toggle('overload', Number.isFinite(threshold) && grams > threshold);
+    }
+
+    function updateStability(now) {
+      const recent = dataLog.filter(sample => now - sample.timestamp <= STABLE_WINDOW_MS);
+      if (recent.length < 5) {
+        elements.stableText.textContent = 'Waiting';
+        wasStable = false;
+        return;
+      }
+
+      const values = recent.map(sample => sample.grams);
+      const min = Math.min(...values);
+      const max = Math.max(...values);
+      const isStable = max - min <= STABLE_DELTA_GRAMS;
+      elements.stableText.textContent = isStable ? 'Stable' : 'Moving';
+
+      if (isStable && !wasStable && now - lastDingAt > DING_COOLDOWN_MS) {
+        playDing();
+        lastDingAt = now;
+      }
+      wasStable = isStable;
+    }
+
+    function updateChart() {
+      const unit = elements.unitToggle.value;
+      chart.data.labels = dataLog.map(sample => new Date(sample.timestamp).toLocaleTimeString());
+      chart.data.datasets[0].label = `Force (${unit})`;
+      chart.data.datasets[0].data = dataLog.map(sample => convertFromGrams(sample.grams));
+      chart.options.scales.y.title.text = unit === 'oz' ? 'ounces' : 'grams';
+      chart.update('none');
+    }
+
+    function exportCsv() {
+      pruneOldData();
+      const rows = [
+        ['iso_timestamp', 'grams', 'ounces'],
+        ...dataLog.map(sample => [
+          new Date(sample.timestamp).toISOString(),
+          sample.grams.toFixed(3),
+          (sample.grams / GRAMS_PER_OUNCE).toFixed(5)
+        ])
+      ];
+
+      const csv = rows.map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `force-log-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function playDing() {
+      audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+
+      oscillator.type = 'sine';
+      oscillator.frequency.setValueAtTime(880, audioContext.currentTime);
+      oscillator.frequency.exponentialRampToValueAtTime(1320, audioContext.currentTime + 0.08);
+
+      gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.25, audioContext.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.25);
+
+      oscillator.connect(gain);
+      gain.connect(audioContext.destination);
+      oscillator.start();
+      oscillator.stop(audioContext.currentTime + 0.28);
+    }
+
+    elements.connectBtn.addEventListener('click', connect);
+    elements.disconnectBtn.addEventListener('click', disconnect);
+    elements.refreshBtn.addEventListener('click', refreshPorts);
+    elements.exportBtn.addEventListener('click', exportCsv);
+    elements.testDingBtn.addEventListener('click', playDing);
+    elements.unitToggle.addEventListener('change', () => {
+      const latest = dataLog.at(-1);
+      if (latest) updateReading(latest.grams);
+      updateChart();
+    });
+    elements.thresholdInput.addEventListener('input', () => {
+      const latest = dataLog.at(-1);
+      if (latest) updateOverloadState(latest.grams);
+    });
+
+    navigator.serial?.addEventListener('connect', refreshPorts);
+    navigator.serial?.addEventListener('disconnect', refreshPorts);
+
+    ensureWebSerialSupport();
+    refreshPorts();
+  </script>
+</body>
+</html>
